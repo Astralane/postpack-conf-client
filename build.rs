@@ -6,6 +6,8 @@ fn main() {
         .bytes(".preconf.SubscribePreconfsRequest.excluded_accounts")
         .bytes(".preconf.SubscribePreconfsRequest.signers")
         .bytes(".preconf.SubscribePreconfsRequest.excluded_signers")
+        .bytes(".preconf.SubscribePreconfsRequest.accounts_required")
+        .bytes(".preconf.SubscribePreconfsRequest.leaders")
         .bytes(".preconf.ValidatorSlotStart.leader_address")
         // Keeps the transaction payload out of a memcpy on its way to the caller.
         .bytes(".preconf.Preconf.data")

@@ -54,6 +54,12 @@ async fn run() -> anyhow::Result<()> {
     let excluded_accounts = pubkeys("PRECONF_EXCLUDED_ACCOUNTS")?;
     let signers = pubkeys("PRECONF_SIGNERS")?;
     let excluded_signers = pubkeys("PRECONF_EXCLUDED_SIGNERS")?;
+    let accounts_required = pubkeys("PRECONF_REQUIRED_ACCOUNTS")?;
+    let leaders = pubkeys("PRECONF_LEADERS")?;
+    let leader_regions = list("PRECONF_LEADER_REGIONS");
+    let include_votes = flag("PRECONF_INCLUDE_VOTES")?;
+    let include_failed = flag("PRECONF_INCLUDE_FAILED")?;
+    let predicate = var("PRECONF_PREDICATE").unwrap_or_default();
     info!(
         %endpoint,
         accounts = accounts.len(),
@@ -61,6 +67,12 @@ async fn run() -> anyhow::Result<()> {
         excluded_accounts = excluded_accounts.len(),
         signers = signers.len(),
         excluded_signers = excluded_signers.len(),
+        accounts_required = accounts_required.len(),
+        leaders = leaders.len(),
+        ?leader_regions,
+        include_votes,
+        include_failed,
+        predicate,
         "connecting"
     );
 
@@ -74,7 +86,13 @@ async fn run() -> anyhow::Result<()> {
         .programs(programs)
         .excluded_accounts(excluded_accounts)
         .signers(signers)
-        .excluded_signers(excluded_signers);
+        .excluded_signers(excluded_signers)
+        .accounts_required(accounts_required)
+        .leaders(leaders)
+        .leader_regions(leader_regions)
+        .include_votes(include_votes)
+        .include_failed(include_failed)
+        .predicate(predicate);
     let mut stream = client.subscribe(interests).await?;
     info!("subscribed");
 
@@ -85,7 +103,14 @@ async fn run() -> anyhow::Result<()> {
             }
             Event::Preconf(tx) => {
                 received.fetch_add(1, Ordering::Relaxed);
-                debug!(slot = tx.slot, leader = ?tx.leader, signature = %tx.signature(), "transaction");
+                debug!(
+                    slot = tx.slot,
+                    leader = ?tx.leader,
+                    execution_index = ?tx.execution_index,
+                    expected_to_fail = ?tx.expected_to_fail,
+                    signature = %tx.signature(),
+                    "transaction"
+                );
             }
             Event::StreamReset => warn!("reconnected, some messages may have been missed"),
         }
@@ -132,13 +157,28 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// Comma separated base58 keys
-fn pubkeys(name: &str) -> anyhow::Result<Vec<Pubkey>> {
+fn flag(name: &str) -> anyhow::Result<bool> {
+    var(name).map_or(Ok(false), |value| {
+        value
+            .parse()
+            .with_context(|| format!("{name}: {value:?} is not true or false"))
+    })
+}
+
+fn list(name: &str) -> Vec<String> {
     var(name)
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
-        .filter(|key| !key.is_empty())
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Comma separated base58 keys
+fn pubkeys(name: &str) -> anyhow::Result<Vec<Pubkey>> {
+    list(name)
+        .iter()
         .map(|key| {
             key.parse::<Pubkey>()
                 .with_context(|| format!("{name}: {key:?} is not a pubkey"))

@@ -1,7 +1,6 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agave_transaction_view::transaction_view::SanitizedTransactionView;
-use bincode::Options;
 use bytes::Bytes;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
@@ -10,10 +9,6 @@ use solana_transaction::versioned::VersionedTransaction;
 use crate::error::Error;
 use crate::proto::PreconfStreamMessage;
 use crate::proto::preconf_stream_message::Message;
-
-/// A serialized transaction never exceeds one packet; anything larger is a malformed
-/// length prefix.
-const MAX_TRANSACTION_BYTES: u64 = 1232;
 
 /// One byte of count, then the signature: no transaction has enough signatures for the
 /// count to need a second byte.
@@ -46,6 +41,8 @@ pub struct Preconf {
     /// The raw signed transaction, exactly as the leader executed it.
     pub data: Bytes,
     pub leader: Option<Pubkey>,
+    pub execution_index: Option<u64>,
+    pub expected_to_fail: Option<bool>,
 }
 
 impl Preconf {
@@ -65,12 +62,7 @@ impl Preconf {
     }
 
     pub fn transaction(&self) -> Result<VersionedTransaction, Error> {
-        bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .allow_trailing_bytes()
-            .with_limit(MAX_TRANSACTION_BYTES)
-            .deserialize(self.data.as_ref())
-            .map_err(|_| Error::Decode)
+        wincode::deserialize(self.data.as_ref()).map_err(|_| Error::Decode)
     }
 }
 
@@ -92,6 +84,8 @@ impl Event {
                 slot: preconf.slot,
                 data: preconf.data,
                 leader: Pubkey::try_from(preconf.leader.as_ref()).ok(),
+                execution_index: preconf.execution_index,
+                expected_to_fail: preconf.expected_to_fail,
             })),
         }
     }
@@ -107,6 +101,8 @@ mod tests {
             slot: 1,
             data: Bytes::from(data),
             leader: None,
+            execution_index: None,
+            expected_to_fail: None,
         }
     }
 
@@ -117,29 +113,36 @@ mod tests {
                 slot: 9,
                 data: Bytes::from_static(b"transaction"),
                 leader: Bytes::new(),
+                ..Default::default()
             })),
         };
         match Event::from_message(message) {
             Some(Event::Preconf(preconf)) => {
                 assert_eq!(preconf.slot, 9);
                 assert!(preconf.leader.is_none());
+                assert_eq!(preconf.execution_index, None);
+                assert_eq!(preconf.expected_to_fail, None);
             }
             _ => panic!("expected a preconf"),
         }
     }
 
     #[test]
-    fn a_preconf_carries_the_leader_that_produced_it() {
+    fn a_preconf_carries_what_the_relay_knows_about_it() {
         let message = PreconfStreamMessage {
             message: Some(Message::Preconf(proto::Preconf {
                 slot: 9,
                 data: Bytes::from_static(b"transaction"),
                 leader: Bytes::copy_from_slice(&[7u8; 32]),
+                execution_index: Some(0),
+                expected_to_fail: Some(false),
             })),
         };
         match Event::from_message(message) {
             Some(Event::Preconf(preconf)) => {
-                assert_eq!(preconf.leader, Some(Pubkey::from([7u8; 32])))
+                assert_eq!(preconf.leader, Some(Pubkey::from([7u8; 32])));
+                assert_eq!(preconf.execution_index, Some(0));
+                assert_eq!(preconf.expected_to_fail, Some(false));
             }
             _ => panic!("expected a preconf"),
         }
@@ -153,6 +156,43 @@ mod tests {
         assert_eq!(preconf(data).signature(), Signature::from([7u8; 64]));
 
         assert_eq!(preconf(vec![1, 2, 3]).signature(), Signature::default());
+    }
+
+    #[test]
+    fn every_transaction_version_decodes() {
+        let signature = [7u8; 64];
+        let (payer, program, blockhash) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        let legacy = [
+            &[1][..],
+            &signature,
+            &[1, 0, 1, 2],
+            &payer,
+            &program,
+            &blockhash,
+            &[1, 1, 0, 1, 9],
+        ]
+        .concat();
+        let instruction = [9u8; 1500];
+        let v1 = [
+            &[0x81, 1, 0, 1, 0, 0, 0, 0][..],
+            &blockhash,
+            &[1, 2],
+            &payer,
+            &program,
+            &[1, 0],
+            &1500u16.to_le_bytes(),
+            &instruction,
+            &signature,
+        ]
+        .concat();
+
+        for (data, instruction) in [(legacy, &[9u8][..]), (v1, &instruction)] {
+            let preconf = preconf(data);
+            let transaction = preconf.transaction().unwrap();
+            assert_eq!(transaction.signatures, [Signature::from(signature)]);
+            assert_eq!(transaction.message.instructions()[0].data, instruction);
+            assert_eq!(preconf.view().unwrap().signatures(), transaction.signatures);
+        }
     }
 
     #[test]

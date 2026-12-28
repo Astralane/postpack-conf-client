@@ -10,9 +10,8 @@ use crate::error::Error;
 use crate::proto::PreconfStreamMessage;
 use crate::proto::preconf_stream_message::Message;
 
-/// One byte of count, then the signature: no transaction has enough signatures for the
-/// count to need a second byte.
-const FIRST_SIGNATURE: std::ops::Range<usize> = 1..65;
+const V1_PREFIX: u8 = 0x81;
+const SIGNATURE_BYTES: usize = 64;
 
 /// A post-pack feed sends [`Event::Preconf`] only: it carries transactions the scheduler
 /// committed to.
@@ -49,10 +48,7 @@ impl Preconf {
     /// Read straight out of the payload, no deserialization. The relay does not
     /// forward transactions it failed to parse, so this does not fail in practice.
     pub fn signature(&self) -> Signature {
-        self.data
-            .get(FIRST_SIGNATURE)
-            .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
-            .map_or_else(Signature::default, Signature::from)
+        first_signature(&self.data).map_or_else(Signature::default, Signature::from)
     }
 
     /// Zero copy access to accounts and instructions, borrowed from `data`.
@@ -64,6 +60,16 @@ impl Preconf {
     pub fn transaction(&self) -> Result<VersionedTransaction, Error> {
         wincode::deserialize(self.data.as_ref()).map_err(|_| Error::Decode)
     }
+}
+
+fn first_signature(transaction: &[u8]) -> Option<[u8; SIGNATURE_BYTES]> {
+    let start = match transaction {
+        [V1_PREFIX, signatures, ..] => transaction
+            .len()
+            .checked_sub(usize::from(*signatures) * SIGNATURE_BYTES)?,
+        _ => 1,
+    };
+    transaction.get(start..)?.first_chunk().copied()
 }
 
 impl Event {
@@ -192,6 +198,7 @@ mod tests {
             assert_eq!(transaction.signatures, [Signature::from(signature)]);
             assert_eq!(transaction.message.instructions()[0].data, instruction);
             assert_eq!(preconf.view().unwrap().signatures(), transaction.signatures);
+            assert_eq!(preconf.signature(), transaction.signatures[0]);
         }
     }
 

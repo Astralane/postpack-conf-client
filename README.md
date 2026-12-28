@@ -64,18 +64,7 @@ The predicate is JSON for
 [transaction-predicate-matcher](https://github.com/Astralane/transaction-predicate-matcher)
 ([schema](https://github.com/Astralane/transaction-predicate-matcher/blob/master/docs/schema_v1.md)).
 It tests instruction data, accounts at a position, fees and more, on top-level instructions only
-and without `decoded_name`. Pump.fun sells of 1M to 10M tokens, from validators in Frankfurt:
-
-```rust
-let interests = Interests::new()
-    .leader_regions(["frankfurt"])
-    .predicate(r#"{"any_instruction":{"and":[
-        {"program_id_is":"6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"},
-        {"discriminator":{"offset":0,"bytes":"33e685a4017f83ad"}},
-        {"data_slice":{"offset":8,"kind":"u64_le","op":"ge","value":1000000000000}},
-        {"data_slice":{"offset":8,"kind":"u64_le","op":"le","value":10000000000000}}
-    ]}}"#);
-```
+and without `decoded_name`. See [Filter examples](#filter-examples).
 
 Default limits for each token, on each relay:
 
@@ -87,12 +76,130 @@ Default limits for each token, on each relay:
 
 A filter the relay refuses ends the stream with `Error::InvalidInterest`, which says why.
 
-## Example
+## Filter examples
 
-Run it against a relay:
+The snippets share these constants:
+
+```rust
+const PUMP_FUN: Pubkey = pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+const MINT: Pubkey = pubkey!("<token mint>");
+const BONDING_CURVE: Pubkey = pubkey!("<bonding curve of the token>");
+const VALIDATOR: Pubkey = pubkey!("<validator identity>");
+```
+
+### Pump.fun sells by size
+
+Sells of 1M to 10M tokens, from validators in Frankfurt:
+
+```rust
+let interests = Interests::new()
+    .leader_regions(["frankfurt"])
+    .predicate(r#"{"any_instruction":{"and":[
+        {"program_id_is":"6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"},
+        {"or":[
+            {"discriminator":{"offset":0,"bytes":"33e685a4017f83ad"}},
+            {"discriminator":{"offset":0,"bytes":"5df6823ce7e940b2"}},
+            {"discriminator":{"offset":0,"bytes":"1c92de7726c469d5"}}
+        ]},
+        {"data_slice":{"offset":8,"kind":"u64_le","op":"ge","value":1000000000000}},
+        {"data_slice":{"offset":8,"kind":"u64_le","op":"le","value":10000000000000}}
+    ]}}"#);
+```
+
+The three codes are `sell`, `sell_v2` and `sell_v3`, and all three are in use. The amount follows
+the code, in units of a millionth of a token. Programs add new versions of their instructions, so
+check which codes are in use before you rely on a rule.
+
+### New Pump.fun tokens
+
+`create` and `create_v2`:
+
+```rust
+let interests = Interests::new().predicate(r#"{"any_instruction":{"and":[
+    {"program_id_is":"6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"},
+    {"or":[
+        {"discriminator":{"offset":0,"bytes":"181ec828051c0777"}},
+        {"discriminator":{"offset":0,"bytes":"d6904cec5f8b31b4"}}
+    ]}
+]}}"#);
+```
+
+### A program and a high priority fee
+
+A predicate combines with the other filters. Pump.fun transactions that pay at least 0.001 SOL in
+priority fees:
+
+```rust
+let interests = Interests::new()
+    .programs([PUMP_FUN])
+    .predicate(r#"{"priority_fee_lamports":{"op":"ge","n":1000000}}"#);
+```
+
+### One token, including routed trades
+
+When a trade goes through a router, the Pump.fun instruction runs inside the router's program and a
+predicate cannot see it. Match on the accounts instead:
+
+```rust
+let interests = Interests::new().accounts_required([PUMP_FUN, MINT]);
+```
+
+This sends buys as well as sells, of any size.
+
+### Chosen validators
+
+A transaction from any of the validators or regions matches:
+
+```rust
+let interests = Interests::new()
+    .programs([PUMP_FUN])
+    .leaders([VALIDATOR])
+    .leader_regions(["frankfurt", "amsterdam"]);
+```
+
+### Order and outcome of the trades on one pool
+
+`accounts` sends every transaction that can write the bonding curve, and `include_failed` adds the
+ones the leader reported as failed, which are charged like any other:
+
+```rust
+let interests = Interests::new()
+    .accounts([BONDING_CURVE])
+    .include_failed(true);
+let mut stream = client.subscribe(interests).await?;
+
+while let Some(event) = stream.next().await? {
+    let Event::Preconf(tx) = event else { continue };
+    let outcome = match tx.expected_to_fail {
+        Some(true) => "fails",
+        Some(false) => "succeeds",
+        None => "unknown",
+    };
+    println!("{} {:?} {outcome} {}", tx.slot, tx.execution_index, tx.signature());
+}
+```
+
+Within a slot, a lower `execution_index` runs first. Sort by it, because transactions can arrive out
+of order. Validators that do not report an outcome do not report an index either.
+
+## Run the examples
+
+[`subscribe`](examples/subscribe.rs) takes every filter from the environment and counts what
+arrives:
 
 ```sh
-PRECONF_TOKEN=<your access token> cargo run --example subscribe
+export PRECONF_ENDPOINT=<relay endpoint>
+export PRECONF_TOKEN=<your access token>
+
+PRECONF_PREDICATE='{"priority_fee_lamports":{"op":"ge","n":1000000}}' \
+  cargo run --example subscribe
+```
+
+[`pumpfun_sells`](examples/pumpfun_sells.rs) asks for Pump.fun sells of at least 10M tokens and
+prints the amount, execution index and expected outcome of each:
+
+```sh
+cargo run --example pumpfun_sells
 ```
 
 Or keep the settings in a `.env` file: copy `.env.example` to `.env` and fill it in. Besides the
@@ -101,7 +208,10 @@ endpoint and token it takes `PRECONF_ACCOUNTS`, `PRECONF_PROGRAMS`, `PRECONF_EXC
 comma separated pubkeys to filter on, `PRECONF_LEADER_REGIONS`, `PRECONF_INCLUDE_VOTES`,
 `PRECONF_INCLUDE_FAILED` and `PRECONF_PREDICATE`.
 
-The example is meant to be left running. Every 15 seconds it logs how many transactions arrived,
+`.env.example` sets `PRECONF_PROGRAMS` to the System Program so that a first run is not unfiltered.
+Filters combine, so clear it when you set a predicate or other filters of your own.
+
+`subscribe` is meant to be left running. Every 15 seconds it logs how many transactions arrived,
 to the console and to a daily file under `logs/` (`PRECONF_LOG_DIR`). `RUST_LOG=debug` logs each
 transaction as well.
 

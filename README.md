@@ -36,6 +36,19 @@ Each transaction carries what the relay knows about it, and `None` means unknown
 - `expected_to_fail`: whether the leader reported it as failed. Not every validator reports an
   outcome, so do not read `None` as success.
 
+## Relay endpoints
+
+| Relay | Endpoint |
+|---|---|
+| Frankfurt | `http://fr.relay.astralane.io:30001` |
+| Amsterdam | `http://ams.relay.astralane.io:30001` |
+| New York | `http://ny.relay.astralane.io:30001` |
+| Singapore | `http://sg.relay.astralane.io:30001` |
+| Tokyo | `http://jp.relay.astralane.io:30001` |
+
+The token is your API key, with postpacks enabled in the portal. See the
+[postpacks docs](https://astralane.gitbook.io/docs/low-latency/postpacks#connection).
+
 ## Filters
 
 A transaction is sent when it matches every filter you set. **With no filters you get everything,
@@ -52,9 +65,10 @@ and each transaction is charged.**
 | `include_votes` | also are simple votes, left out by default |
 | `include_failed` | also were reported as failed, left out by default |
 
-- Regions are `frankfurt`, `amsterdam`, `london`, `dublin`, `new_york`, `salt_lake_city`,
-  `singapore` and `tokyo`. A validator without a known region matches none. A relay only filters
-  the transactions it receives itself, so connect to the relay nearest to the region.
+- `leader_regions` is where the validator is, not which relay you connect to: `frankfurt`,
+  `amsterdam`, `london`, `dublin`, `new_york`, `salt_lake_city`, `singapore` or `tokyo`. A validator
+  without a known region matches none. A relay only filters the transactions it receives itself, so
+  connect to the [relay](#relay-endpoints) nearest to the region.
 - The `include` options only add candidates, the other filters still apply to them. Transactions
   with an unknown outcome are always sent.
 - An account behind a lookup table the relay has not loaded never matches a filter, and never
@@ -188,7 +202,7 @@ of order. Validators that do not report an outcome do not report an index either
 arrives:
 
 ```sh
-export PRECONF_ENDPOINT=<relay endpoint>
+export PRECONF_ENDPOINT=http://fr.relay.astralane.io:30001
 export PRECONF_TOKEN=<your access token>
 
 PRECONF_PREDICATE='{"priority_fee_lamports":{"op":"ge","n":1000000}}' \
